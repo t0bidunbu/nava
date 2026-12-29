@@ -19,12 +19,12 @@ build() {
 	install -D -m 755 busybox "$PKG/usr/bin/busybox"
 	mkdir -p "$PKG/usr/sbin"
 	local applet
-	./busybox --list-full > applets
+	./busybox --list-full > ../applets.list
 	while IFS= read -r applet; do
 		case $applet in
 			usr/bin/busybox|bin/busybox|linuxrc) ;;
 			sbin/*|usr/sbin/*) ln -sf ../bin/busybox "$PKG/usr/sbin/${applet##*/}" ;;
 			*) ln -sf busybox "$PKG/usr/bin/${applet##*/}" ;;
 		esac
-	done < applets
+	done < ../applets.list
 }
