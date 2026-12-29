@@ -2,7 +2,7 @@
 name=zlib
 version=1.4
 release=1
-source=(https://zlib.net/fossils/zlib-$version.tar.gz)
+source=(https://github.com/madler/zlib/releases/download/v$version/zlib-$version.tar.gz)
 sha256sums=(02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584)
 
 build() {

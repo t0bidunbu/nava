@@ -25,6 +25,26 @@ jobs:
           sudo apt-get install -y build-essential gcc-multilib bc bison flex curl xz-utils bzip2 cpio \
             libelf-dev libssl-dev libcrypt-dev grub-common grub-pc-bin grub-efi-amd64-bin \
             xorriso mtools qemu-system-x86
+      # Quick ports first, so that mistakes show up before the kernel build.
+      - run: bash nava build filesystem pkgtools zlib busybox
+      # The kernel is reused only while its port and pkgmk are unchanged.
+      - id: kernel
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            packages/linux-*.txz
+            ports/linux/.footprint.*
+          key: linux-${{ hashFiles('ports/linux/Pkgfile', 'ports/linux/nava.config', 'pkgtools/pkgmk') }}
+      - if: steps.kernel.outputs.cache-hit == 'true'
+        run: touch packages/linux-*.txz
+      - run: bash nava build linux
+      - if: steps.kernel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            packages/linux-*.txz
+            ports/linux/.footprint.*
+          key: ${{ steps.kernel.outputs.cache-primary-key }}
       - run: bash nava image
       - run: bash nava test-boot
       - uses: actions/upload-artifact@v4
