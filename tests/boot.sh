@@ -8,12 +8,14 @@ LOG=out/boot.log
 : > "$LOG"
 accel=()
 [ ! -w /dev/kvm ] || accel=(-enable-kvm)
-coproc VM { exec qemu-system-x86_64 "${accel[@]}" -m 1024 -cdrom out/nava.iso -display none \
-	-serial stdio -monitor none -no-reboot -nic user,model=virtio-net-pci 2>&1; }
-VMPID=$VM_PID
-exec 3>&"${VM[1]}"
-cat <&"${VM[0]}" > "$LOG" &
-trap 'kill "$VMPID" 2>/dev/null' EXIT
+# The console is a pipe for input and the log file for output.
+TMP=$(mktemp -d) || exit 1
+mkfifo "$TMP/console" || exit 1
+exec 3<>"$TMP/console"
+qemu-system-x86_64 "${accel[@]}" -m 1024 -cdrom out/nava.iso -display none -serial stdio \
+	-monitor none -no-reboot -nic user,model=virtio-net-pci <&3 >"$LOG" 2>&1 &
+VMPID=$!
+trap 'kill "$VMPID" 2>/dev/null; rm -rf "${TMP:?}"' EXIT
 
 fail() { echo "FAIL: $*" >&2; tail -n 60 "$LOG" >&2; exit 1; }
 wait_for() {
