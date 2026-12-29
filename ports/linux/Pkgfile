@@ -1,0 +1,27 @@
+# Kernel (longterm series), without loadable modules
+name=linux
+version=6.18.71
+release=1
+source=(https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$version.tar.xz nava.config)
+sha256sums=(d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536 SKIP)
+nostrip=1
+
+build() {
+	cd linux-$version
+	export KBUILD_BUILD_USER=nava KBUILD_BUILD_HOST=nava
+	export KBUILD_BUILD_TIMESTAMP="@$SOURCE_DATE_EPOCH"
+	make x86_64_defconfig
+	scripts/kconfig/merge_config.sh -m .config ../nava.config
+	make olddefconfig
+
+	# Kconfig silently drops options with missing dependencies.
+	local option missing=0
+	while IFS= read -r option; do
+		grep -qxF "$option" .config || { echo "option was dropped: $option" >&2; missing=1; }
+	done < <(grep '^CONFIG_' ../nava.config)
+	[ $missing -eq 0 ]
+
+	make -j"$JOBS" bzImage
+	install -D -m 644 arch/x86/boot/bzImage "$PKG/boot/vmlinuz"
+	install -D -m 644 .config "$PKG/boot/config"
+}

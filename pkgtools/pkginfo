@@ -1,0 +1,44 @@
+#!/bin/sh
+# pkginfo - query the Nava OS package database
+set -u
+LIB=$(dirname "$0")/pkglib.sh
+[ -f "$LIB" ] || LIB=$(dirname "$0")/../share/pkgtools/pkglib.sh
+. "$LIB"
+
+usage() {
+	say "usage: pkginfo [-r root] -i | -l name | -o path"
+	say "  -i       list installed packages"
+	say "  -l name  list the files of an installed package"
+	say "  -o path  show which package owns a path"
+}
+
+MODE= ARG=
+while getopts r:il:o:h o; do
+	case $o in
+		r) set_root "$OPTARG" ;;
+		i) MODE=i ;;
+		l|o) MODE=$o ARG=$OPTARG ;;
+		h) usage; exit 0 ;;
+		*) usage >&2; exit 2 ;;
+	esac
+done
+
+case $MODE in
+	i)	for f in "$(db_dir)"/*; do
+			[ -f "$f" ] && pkg_split "${f##*/}" && say "$P_NAME $P_VERSION-$P_RELEASE ($P_ARCH)"
+		done
+		exit 0 ;;
+	l)	REC=$(find_record "$ARG") || die "$ARG is not installed"
+		record_files "$REC" ;;
+	o)	p=${ARG#/}; p=${p%/}
+		found=1
+		for f in "$(db_dir)"/*; do
+			[ -f "$f" ] || continue
+			if record_files "${f##*/}" | grep -Fxq -e "$p" -e "$p/"; then
+				say "${f##*/}"
+				found=0
+			fi
+		done
+		exit $found ;;
+	*)	usage >&2; exit 2 ;;
+esac

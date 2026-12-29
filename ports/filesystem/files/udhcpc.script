@@ -1,0 +1,16 @@
+#!/bin/sh
+# Apply a DHCP lease; udhcpc passes the values in the environment.
+case $1 in
+	deconfig)
+		ip addr flush dev "$interface"
+		ip link set "$interface" up ;;
+	bound|renew)
+		ip addr flush dev "$interface"
+		ip addr add "$ip/${mask:-24}" dev "$interface"
+		for r in $router; do
+			ip route add default via "$r" dev "$interface" && break
+		done
+		: > /etc/resolv.conf
+		[ -z "$domain" ] || echo "search $domain" >> /etc/resolv.conf
+		for d in $dns; do echo "nameserver $d" >> /etc/resolv.conf; done ;;
+esac

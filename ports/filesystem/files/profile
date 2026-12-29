@@ -1,0 +1,4 @@
+export PATH=/usr/sbin:/usr/bin
+export PAGER=less EDITOR=vi
+PS1='\u@\h:\w\$ '
+umask 022

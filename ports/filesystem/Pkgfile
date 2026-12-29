@@ -1,0 +1,23 @@
+# Base directories, merged-/usr symlinks, configuration and boot scripts
+name=filesystem
+version=0.1
+release=1
+
+build() {
+	local f=$PORT/files d
+	cd "$PKG"
+	mkdir -p boot dev etc/rc.d home mnt opt proc run srv sys tmp root \
+		usr/{bin,sbin,lib,lib32,lib64,include,share/udhcpc} var/{log,cache,lib/pkg/packages,spool,tmp}
+	chmod 0700 root
+	chmod 1777 tmp var/tmp
+
+	for d in bin sbin lib lib32 lib64; do ln -s usr/$d $d; done
+	ln -s ../run var/run
+	ln -s ../proc/self/mounts etc/mtab
+
+	install -m 644 "$f"/{passwd,group,hostname,hosts,nsswitch.conf,profile,inittab,issue,motd,os-release,shells} etc/
+	install -m 600 "$f/shadow" etc/shadow
+	install -m 755 "$f/rc.S" "$f/rc.K" etc/rc.d/
+	install -m 755 "$f/serial-getty" usr/sbin/serial-getty
+	install -m 755 "$f/udhcpc.script" usr/share/udhcpc/default.script
+}

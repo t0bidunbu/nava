@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# pkgmk - build a Nava OS package from a port (runs on the build host)
+#
+# A port is a directory with a Pkgfile that sets name, version, release,
+# source=() and sha256sums=(), and defines build(). build() runs in $SRC and
+# installs into $PKG. An optional build32() runs first in its own copy of the
+# sources when MULTILIB=1, and installs 32-bit libraries into /usr/lib32.
+set -u -o pipefail
+
+NAVA_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SOURCE_DIR=${SOURCE_DIR:-$NAVA_ROOT/sources}
+PACKAGE_DIR=${PACKAGE_DIR:-$NAVA_ROOT/packages}
+WORK_DIR=${WORK_DIR:-$NAVA_ROOT/work}
+MULTILIB=${MULTILIB:-0}
+JOBS=${JOBS:-$(nproc)}
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1735689600}
+export LC_ALL=C TZ=UTC
+
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'pkgmk: %s\n' "$*" >&2; exit 1; }
+usage() {
+	cat <<-EOT
+	usage: pkgmk [-f] [-uf | -if] portdir
+	  -f   rebuild even if the package exists
+	  -uf  update the footprint
+	  -if  ignore footprint differences
+	environment: MULTILIB=1 also builds 32-bit libraries; JOBS, SOURCE_DIR,
+	             PACKAGE_DIR and WORK_DIR override the defaults
+	EOT
+}
+
+FORCE=0 FOOTPRINT=check PORT=
+for a in "$@"; do
+	case $a in
+		-f) FORCE=1 ;;
+		-uf) FOOTPRINT=update ;;
+		-if) FOOTPRINT=ignore ;;
+		-h) usage; exit 0 ;;
+		-*) usage >&2; exit 2 ;;
+		*) [ -z "$PORT" ] || { usage >&2; exit 2; }; PORT=$a ;;
+	esac
+done
+[ -n "$PORT" ] || { usage >&2; exit 2; }
+[ -f "$PORT/Pkgfile" ] || die "no Pkgfile in $PORT"
+PORT=$(cd "$PORT" && pwd)
+
+name= version= release= nostrip=0
+source=() sha256sums=()
+unset -f build build32
+. "$PORT/Pkgfile" || die "cannot read $PORT/Pkgfile"
+[[ $name =~ ^[a-z0-9][a-z0-9_+.-]*$ ]] || die "bad or missing name"
+[[ $version =~ ^[A-Za-z0-9_+.]+$ ]] || die "bad or missing version (no dashes allowed)"
+[[ $release =~ ^[0-9]+$ ]] || die "bad or missing release"
+declare -F build >/dev/null || die "Pkgfile has no build()"
+[ ${#source[@]} -eq ${#sha256sums[@]} ] || die "source and sha256sums differ in length"
+
+# A multilib build has different contents, so it gets its own architecture tag
+# and its own footprint. Ports without build32() are the same either way.
+ARCH=x86_64
+if [ "$MULTILIB" = 1 ] && declare -F build32 >/dev/null; then
+	ARCH=x86_64_multilib
+fi
+FULL=$name-$version-$ARCH-$release
+TARGET=$PACKAGE_DIR/$FULL.txz
+FPFILE=$PORT/.footprint.$ARCH
+
+if [ -f "$TARGET" ] && [ $FORCE -eq 0 ]; then
+	newer=$(find "$PORT" -type f ! -name '.footprint.*' -newer "$TARGET" -print -quit)
+	if [ -z "$newer" ]; then
+		say "$FULL is up to date"
+		exit 0
+	fi
+fi
+
+mkdir -p "$SOURCE_DIR" "$PACKAGE_DIR" "$WORK_DIR" || die "cannot create the build directories"
+# A fresh directory per build, so nothing old ever has to be deleted first.
+WORK=$(mktemp -d "$WORK_DIR/$name.XXXXXX") || die "cannot create a work directory"
+export PKG=$WORK/pkg
+mkdir "$PKG" || die "cannot create $PKG"
+
+FILES=()
+for i in "${!source[@]}"; do
+	s=${source[$i]} sum=${sha256sums[$i]}
+	case $s in
+		http://*|https://*)
+			f=$SOURCE_DIR/${s##*/}
+			[[ $sum =~ ^[0-9a-f]{64}$ ]] || die "downloads need a sha256 checksum: $s"
+			if [ ! -f "$f" ]; then
+				say "downloading $s"
+				curl -fL --retry 3 -o "$f.part" "$s" || die "download failed: $s"
+				mv "$f.part" "$f" || die "cannot save $f"
+			fi
+			echo "$sum *$f" | sha256sum -c --status - ||
+				die "checksum mismatch: $f (delete it to download again)" ;;
+		*)	f=$PORT/$s
+			[ -f "$f" ] || die "missing local source: $s" ;;
+	esac
+	FILES+=("$f")
+done
+
+unpack() {
+	local f
+	mkdir -p "$1" || return 1
+	for f in ${FILES[@]+"${FILES[@]}"}; do
+		case $f in
+			*.tar.*|*.tgz|*.txz) tar -xf "$f" -C "$1" --no-same-owner || return 1 ;;
+			*) cp "$f" "$1/" || return 1 ;;
+		esac
+	done
+}
+
+# Not used as a condition: bash would then ignore set -e inside the function.
+run_build() {
+	export SRC=$WORK/src-$1
+	unpack "$SRC" || die "unpacking the sources failed"
+	say "$name $version: $1"
+	( set -e; umask 022; cd "$SRC"; "$1" )
+	local rc=$?
+	[ $rc -eq 0 ] || die "$1() failed for $FULL (see $WORK)"
+}
+[ $ARCH = x86_64 ] || run_build build32
+run_build build
+
+cd "$PKG" || die "cannot enter $PKG"
+[ -n "$(ls -A)" ] || die "build() installed nothing"
+for d in bin sbin lib lib32 lib64; do
+	[ -d "$d" ] && [ ! -L "$d" ] && die "/$d is a symlink on Nava OS; install into /usr/$d"
+done
+[ -z "$(find . -name $'*\n*' -print -quit)" ] || die "file names must not contain newlines"
+
+if [ "$nostrip" != 1 ] && command -v strip >/dev/null; then
+	while IFS= read -r -d '' f; do
+		if [ "$(head -c 4 "$f" | od -An -tx1 | tr -d ' ')" = 7f454c46 ]; then
+			strip --strip-unneeded "$f" || die "strip failed: $f"
+		fi
+	done < <(find . -type f -size +3c -print0)
+fi
+
+find . -mindepth 1 \( -type l -printf '%M root/root %P -> %l\n' -o -type d -printf '%M root/root %P/\n' \
+	-o -printf '%M root/root %P\n' \) | sort -k3 > "$WORK/footprint"
+if [ $FOOTPRINT = update ] || [ ! -f "$FPFILE" ]; then
+	cp "$WORK/footprint" "$FPFILE" || die "cannot write $FPFILE"
+	say "wrote ${FPFILE#"$NAVA_ROOT"/}"
+elif ! diff -u "$FPFILE" "$WORK/footprint"; then
+	[ $FOOTPRINT = ignore ] || die "footprint mismatch; use -uf to accept the new one"
+	say "footprint differences ignored"
+fi
+
+find . -mindepth 1 -printf '%P\0' | sort -z |
+	tar --null --no-recursion -T - --format=gnu --numeric-owner --owner=0 --group=0 \
+		--mtime="@$SOURCE_DATE_EPOCH" -cf - | xz -T1 -c > "$TARGET.part" || die "packing failed"
+mv "$TARGET.part" "$TARGET" || die "cannot write $TARGET"
+cd "$NAVA_ROOT" && rm -rf "${WORK:?}"
+say "built $TARGET"

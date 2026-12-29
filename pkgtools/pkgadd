@@ -1,0 +1,123 @@
+#!/bin/sh
+# pkgadd - install or upgrade a Nava OS package
+set -u
+LIB=$(dirname "$0")/pkglib.sh
+[ -f "$LIB" ] || LIB=$(dirname "$0")/../share/pkgtools/pkglib.sh
+. "$LIB"
+
+usage() {
+	say "usage: pkgadd [-r root] [-u] [-f] package.txz"
+	say "  -r root  operate on another root directory"
+	say "  -u       upgrade (or install, if not present)"
+	say "  -f       overwrite conflicting files"
+}
+
+UPGRADE=0 FORCE=0
+while getopts r:ufh o; do
+	case $o in
+		r) set_root "$OPTARG" ;;
+		u) UPGRADE=1 ;;
+		f) FORCE=1 ;;
+		h) usage; exit 0 ;;
+		*) usage >&2; exit 2 ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -eq 1 ] || { usage >&2; exit 2; }
+
+FILE=$1
+[ -f "$FILE" ] || die "no such file: $FILE"
+FULL=${FILE##*/}
+case $FULL in *.txz) FULL=${FULL%.txz} ;; *) die "not a .txz package: $FILE" ;; esac
+pkg_split "$FULL" || die "file name must be name-version-arch-release.txz"
+NAME=$P_NAME
+
+DB=$(db_dir)
+mkdir -p "$DB" || die "cannot create $DB"
+make_tmp
+
+xz -dc "$FILE" > "$TMP/pkg.tar" || die "$FILE is damaged"
+QUOTE=
+case $(tar --version 2>/dev/null) in *GNU*) QUOTE=--quoting-style=literal ;; esac
+tar $QUOTE -tf "$TMP/pkg.tar" > "$TMP/new" || die "$FILE is damaged"
+[ -s "$TMP/new" ] || die "$FILE is empty"
+if grep -qE '^/|(^|/)\.\.(/|$)' "$TMP/new"; then
+	die "$FILE contains unsafe paths"
+fi
+
+OLD=$(find_record "$NAME") || OLD=
+if [ -n "$OLD" ] && [ $UPGRADE -eq 0 ]; then
+	die "$NAME is already installed ($OLD); use -u to upgrade"
+fi
+: > "$TMP/old"
+[ -z "$OLD" ] || record_files "$OLD" > "$TMP/old"
+
+# A path is a conflict when it exists but does not belong to the old version.
+lines_not_in "$TMP/new" "$TMP/old" > "$TMP/added"
+: > "$TMP/conflicts"
+: > "$TMP/blocked"
+while IFS= read -r p; do
+	t=$ROOT/${p%/}
+	case $p in
+		*/)	# Unpacking a directory over a symlink would destroy the symlink.
+			if [ -L "$t" ] || { [ -e "$t" ] && [ ! -d "$t" ]; }; then
+				say "/$p" >> "$TMP/blocked"
+			fi ;;
+		*)	if [ -d "$t" ] && [ ! -L "$t" ]; then
+				say "/$p" >> "$TMP/blocked"
+			elif [ -e "$t" ] || [ -L "$t" ]; then
+				say "/$p" >> "$TMP/conflicts"
+			fi ;;
+	esac
+done < "$TMP/added"
+if [ -s "$TMP/blocked" ]; then
+	cat "$TMP/blocked" >&2
+	die "directory and file types clash with the paths above"
+fi
+if [ -s "$TMP/conflicts" ] && [ $FORCE -eq 0 ]; then
+	cat "$TMP/conflicts" >&2
+	die "the files above already exist; use -f to overwrite them"
+fi
+
+# On upgrade, existing configuration wins and the new version becomes *.new.
+if [ -n "$OLD" ]; then
+	grep '^etc/.*[^/]$' "$TMP/new" > "$TMP/etc"
+	while IFS= read -r p; do
+		if [ -f "$ROOT/$p" ] && [ ! -L "$ROOT/$p" ]; then
+			mkdir -p "$TMP/keep/${p%/*}" && cp -p "$ROOT/$p" "$TMP/keep/$p" ||
+				die "cannot back up /$p"
+		fi
+	done < "$TMP/etc"
+fi
+
+tar -xpf "$TMP/pkg.tar" -C "$ROOT"
+STATUS=$?
+
+if [ -n "$OLD" ]; then
+	while IFS= read -r p; do
+		[ -f "$TMP/keep/$p" ] || continue
+		cmp -s "$TMP/keep/$p" "$ROOT/$p" && continue
+		if [ $STATUS -eq 0 ]; then
+			mv -f "$ROOT/$p" "$ROOT/$p.new"
+			say "$PROG: kept /$p, new version is /$p.new"
+		fi
+		cp -p "$TMP/keep/$p" "$ROOT/$p" || die "cannot restore /$p"
+	done < "$TMP/etc"
+fi
+[ $STATUS -eq 0 ] || die "unpacking failed; $NAME may be partly installed"
+
+{
+	say "PACKAGE NAME: $FULL"
+	say "FILE LIST:"
+	cat "$TMP/new"
+} > "$TMP/record" && cp "$TMP/record" "$DB/$FULL" || die "cannot write the package database"
+
+if [ -n "$OLD" ]; then
+	[ "$OLD" = "$FULL" ] || rm -f "${DB:?}/${OLD:?}"
+	other_files "" > "$TMP/owned"
+	lines_not_in "$TMP/old" "$TMP/owned" > "$TMP/obsolete"
+	remove_paths "$TMP/obsolete"
+	say "upgraded $OLD -> $FULL"
+else
+	say "installed $FULL"
+fi

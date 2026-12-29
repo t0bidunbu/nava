@@ -1,0 +1,10 @@
+# Package management for the running system
+name=pkgtools
+version=0.1
+release=1
+
+build() {
+	mkdir -p "$PKG/usr/sbin" "$PKG/usr/share/pkgtools"
+	install -m 755 "$NAVA_ROOT"/pkgtools/{pkgadd,pkgrm,pkginfo} "$PKG/usr/sbin/"
+	install -m 644 "$NAVA_ROOT/pkgtools/pkglib.sh" "$PKG/usr/share/pkgtools/"
+}

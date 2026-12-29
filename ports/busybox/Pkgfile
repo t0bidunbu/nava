@@ -1,0 +1,30 @@
+# Userland: shell, core utilities, init, login and networking (static)
+name=busybox
+version=1.38.0
+release=1
+source=(https://busybox.net/downloads/busybox-$version.tar.bz2)
+sha256sums=(34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2)
+
+build() {
+	cd busybox-$version
+	make defconfig
+	# tc does not compile against current kernel headers.
+	sed -i -e 's/^# CONFIG_STATIC is not set$/CONFIG_STATIC=y/' \
+		-e 's/^CONFIG_TC=y$/# CONFIG_TC is not set/' .config
+	# "yes" ends with SIGPIPE, which pipefail would report as an error.
+	( set +o pipefail; yes "" | make oldconfig >/dev/null )
+	grep -q '^CONFIG_STATIC=y$' .config
+	make -j"$JOBS"
+
+	install -D -m 755 busybox "$PKG/usr/bin/busybox"
+	mkdir -p "$PKG/usr/sbin"
+	local applet
+	./busybox --list-full > applets
+	while IFS= read -r applet; do
+		case $applet in
+			usr/bin/busybox|bin/busybox|linuxrc) ;;
+			sbin/*|usr/sbin/*) ln -sf ../bin/busybox "$PKG/usr/sbin/${applet##*/}" ;;
+			*) ln -sf busybox "$PKG/usr/bin/${applet##*/}" ;;
+		esac
+	done < applets
+}

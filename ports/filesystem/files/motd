@@ -1,0 +1,9 @@
+
+Welcome to Nava OS.
+
+  pkginfo -i     list installed packages
+  passwd         set a root password (there is none by default)
+  poweroff       shut down
+
+This is a live system: changes are kept in memory and lost at shutdown.
+

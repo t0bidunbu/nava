@@ -1,0 +1,39 @@
+#!/bin/sh
+# pkgrm - remove an installed Nava OS package
+set -u
+LIB=$(dirname "$0")/pkglib.sh
+[ -f "$LIB" ] || LIB=$(dirname "$0")/../share/pkgtools/pkglib.sh
+. "$LIB"
+
+usage() {
+	say "usage: pkgrm [-r root] [-f] name"
+	say "  -r root  operate on another root directory"
+	say "  -f       allow removing packages the system needs to run"
+}
+
+FORCE=0
+while getopts r:fh o; do
+	case $o in
+		r) set_root "$OPTARG" ;;
+		f) FORCE=1 ;;
+		h) usage; exit 0 ;;
+		*) usage >&2; exit 2 ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -eq 1 ] || { usage >&2; exit 2; }
+
+REC=$(find_record "$1") || die "$1 is not installed"
+case $1 in
+	filesystem|busybox|pkgtools)
+		[ $FORCE -eq 1 ] || die "$1 is essential; use -f to remove it anyway" ;;
+esac
+
+DB=$(db_dir)
+make_tmp
+record_files "$REC" > "$TMP/files"
+other_files "$REC" > "$TMP/owned"
+lines_not_in "$TMP/files" "$TMP/owned" > "$TMP/remove"
+rm -f "${DB:?}/${REC:?}" || die "cannot update the package database"
+remove_paths "$TMP/remove"
+say "removed $REC"

@@ -1,0 +1,7 @@
+# BusyBox init, SysV style: <tty>::<action>:<command>
+::sysinit:/etc/rc.d/rc.S
+tty1::respawn:/usr/sbin/getty 38400 tty1
+tty2::respawn:/usr/sbin/getty 38400 tty2
+::respawn:/usr/sbin/serial-getty
+::ctrlaltdel:/usr/sbin/reboot
+::shutdown:/etc/rc.d/rc.K
