@@ -1,0 +1,21 @@
+# Installs Nava OS on a disk; also carries GRUB images made by the build host
+name=installer
+version=0.2
+release=1
+source=(nava-install mbr.sh)
+sha256sums=(SKIP SKIP)
+nostrip=1
+
+build() {
+	local grub=/usr/lib/grub share=$PKG/usr/share/nava
+	local modules="part_msdos ext2 fat normal linux search echo test configfile reboot halt all_video"
+	install -D -m 755 nava-install "$PKG/usr/sbin/nava-install"
+	install -D -m 644 mbr.sh "$share/mbr.sh"
+	# "(,msdos2)" is partition 2 of whatever disk GRUB was started from.
+	install -m 644 $grub/i386-pc/boot.img "$share/boot.img"
+	grub-mkimage -O i386-pc -p '(,msdos2)/boot/grub' -o "$share/core.img" biosdisk $modules
+	grub-mkimage -O x86_64-efi -p '(,msdos2)/boot/grub' -o "$share/bootx64.efi" $modules
+	chmod 644 "$share"/*
+	# core.img has to fit between the MBR and the first partition.
+	[ "$(stat -c %s "$share/core.img")" -le $((2047 * 512)) ]
+}

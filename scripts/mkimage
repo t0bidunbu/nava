@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# mkimage - assemble out/nava.iso: mkimage installed-port... -- extra-port...
+# mkimage - assemble out/nava.iso: mkimage base-port... -- live-port... -- extra-port...
+# Base ports are also installed on disks, live ports only run from the ISO, and
+# extra ports are shipped as package files.
 set -eu -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export LC_ALL=C
@@ -22,11 +24,13 @@ package_of() (
 	echo "$f"
 )
 
-extra=0
+stage=0
+: > "$ISO/packages/base.list"
 for p in "$@"; do
-	if [ "$p" = -- ]; then extra=1; continue; fi
+	if [ "$p" = -- ]; then stage=$((stage + 1)); continue; fi
 	f=$(package_of "$p")
-	[ $extra -eq 1 ] || sh pkgtools/pkgadd -r "$ROOTFS" "$f"
+	[ $stage -eq 2 ] || sh pkgtools/pkgadd -r "$ROOTFS" "$f"
+	[ $stage -ne 0 ] || echo "${f##*/}" >> "$ISO/packages/base.list"
 	cp "$f" "$ISO/packages/"
 done
 
@@ -46,5 +50,6 @@ menuentry "Nava OS" {
 }
 EOT
 
-grub-mkrescue -o out/nava.iso "$ISO"
+# The installer finds its medium by this label.
+grub-mkrescue -o out/nava.iso "$ISO" -volid NAVA_OS
 ls -lh out/nava.iso

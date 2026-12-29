@@ -39,8 +39,8 @@ cp -r "$REPO/ports/filesystem" "$REPO/ports/pkgtools" "$T/ports/" 2>/dev/null ||
 rm -f "$T"/ports/*/.footprint.*
 ok "filesystem builds" mk "$T/ports/filesystem"
 ok "pkgtools builds" mk "$T/ports/pkgtools"
-ok "filesystem installs" add "$P/filesystem-0.1-x86_64-1.txz"
-ok "pkgtools installs" add "$P/pkgtools-0.1-x86_64-1.txz"
+ok "filesystem installs" add "$P"/filesystem-*.txz
+ok "pkgtools installs" add "$P"/pkgtools-*.txz
 ok "/bin is a symlink" test -L "$R/bin"
 ok "tools reachable through /sbin" test -f "$R/sbin/pkgadd"
 ok "installed tools find their library" sh "$R/usr/sbin/pkginfo" -h

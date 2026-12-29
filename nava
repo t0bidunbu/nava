@@ -3,8 +3,10 @@
 set -eu -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-# Installed in the image, in this order.
-IMAGE_PORTS=(filesystem busybox pkgtools linux)
+# The system itself, in the order of installation.
+BASE_PORTS=(filesystem busybox pkgtools e2fsprogs linux)
+# Only part of the live system.
+LIVE_PORTS=(installer)
 # Only shipped as package files on the ISO.
 EXTRA_PORTS=(zlib)
 
@@ -15,25 +17,43 @@ usage() {
 	  build [port]   build one port, or all of them
 	  image          build everything, then out/nava.iso
 	  run            boot out/nava.iso in QEMU
-	  test           test the package tools
-	  test-boot      boot out/nava.iso in QEMU and test it
+	  test           test the package tools and the partitioning code
+	  test-boot      test out/nava.iso in QEMU: live system and installation
 	MULTILIB=1 also builds the 32-bit libraries.
 	EOT
 }
 
 check() {
 	local t missing=()
-	for t in gcc make bc bison flex perl curl xz bzip2 cpio grub-mkrescue xorriso mformat; do
+	for t in gcc make bc bison flex perl curl xz bzip2 cpio grub-mkrescue grub-mkimage xorriso mformat; do
 		command -v "$t" >/dev/null || missing+=("$t")
 	done
 	[ -e /usr/include/libelf.h ] || missing+=(libelf-headers)
 	[ -e /usr/include/openssl/ssl.h ] || missing+=(openssl-headers)
 	if [ ${#missing[@]} -gt 0 ]; then
 		echo "missing: ${missing[*]}" >&2
-		echo "On Debian and Ubuntu: sudo apt install build-essential bc bison flex curl xz-utils bzip2 cpio libelf-dev libssl-dev libcrypt-dev grub-common grub-pc-bin grub-efi-amd64-bin xorriso mtools qemu-system-x86" >&2
+		echo "On Debian and Ubuntu: sudo apt install build-essential bc bison flex curl xz-utils bzip2 cpio libelf-dev libssl-dev libcrypt-dev grub-common grub-pc-bin grub-efi-amd64-bin xorriso mtools qemu-system-x86 ovmf" >&2
 		return 1
 	fi
 	echo "all build tools found"
+}
+
+# Run independent test scripts at the same time, then show their output.
+together() {
+	local t dir failed=0 pids=()
+	dir=$(mktemp -d)
+	for t in "$@"; do
+		bash "$t" > "$dir/${t##*/}" 2>&1 &
+		pids+=($!)
+	done
+	for t in "$@"; do
+		wait "${pids[0]}" || failed=1
+		pids=("${pids[@]:1}")
+		echo "== $t"
+		cat "$dir/${t##*/}"
+	done
+	rm -rf "${dir:?}"
+	return $failed
 }
 
 build() {
@@ -45,18 +65,18 @@ case ${1:-} in
 	check) check ;;
 	build)
 		shift
-		[ $# -gt 0 ] || set -- "${IMAGE_PORTS[@]}" "${EXTRA_PORTS[@]}"
+		[ $# -gt 0 ] || set -- "${BASE_PORTS[@]}" "${LIVE_PORTS[@]}" "${EXTRA_PORTS[@]}"
 		build "$@" ;;
 	image)
 		check
-		build "${IMAGE_PORTS[@]}" "${EXTRA_PORTS[@]}"
-		bash scripts/mkimage "${IMAGE_PORTS[@]}" -- "${EXTRA_PORTS[@]}" ;;
+		build "${BASE_PORTS[@]}" "${LIVE_PORTS[@]}" "${EXTRA_PORTS[@]}"
+		bash scripts/mkimage "${BASE_PORTS[@]}" -- "${LIVE_PORTS[@]}" -- "${EXTRA_PORTS[@]}" ;;
 	run)
 		[ -f out/nava.iso ] || { echo "out/nava.iso is missing; run: ./nava image" >&2; exit 1; }
 		accel=()
 		[ ! -w /dev/kvm ] || accel=(-enable-kvm)
 		exec qemu-system-x86_64 "${accel[@]}" -m 1024 -cdrom out/nava.iso -nic user,model=virtio-net-pci ;;
-	test) bash tests/pkgtools.sh ;;
-	test-boot) bash tests/boot.sh ;;
+	test) together tests/pkgtools.sh tests/mbr.sh ;;
+	test-boot) together tests/boot.sh tests/boot-uefi.sh tests/install.sh ;;
 	*) usage >&2; exit 2 ;;
 esac

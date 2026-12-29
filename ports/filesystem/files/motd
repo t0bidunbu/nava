@@ -1,9 +1,10 @@
 
 Welcome to Nava OS.
 
+  nava-install   install Nava OS on a disk
   pkginfo -i     list installed packages
-  passwd         set a root password (there is none by default)
   poweroff       shut down
 
 This is a live system: changes are kept in memory and lost at shutdown.
+There is no root password.
 

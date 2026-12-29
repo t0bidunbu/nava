@@ -1,7 +1,7 @@
 # Kernel (longterm series), without loadable modules
 name=linux
 version=6.18.71
-release=1
+release=2
 source=(https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$version.tar.xz nava.config)
 sha256sums=(d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536 SKIP)
 nostrip=1

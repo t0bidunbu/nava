@@ -1,6 +1,6 @@
 # Base directories, merged-/usr symlinks, configuration and boot scripts
 name=filesystem
-version=0.1
+version=0.2
 release=1
 
 build() {

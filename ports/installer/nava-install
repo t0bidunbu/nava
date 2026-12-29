@@ -1,0 +1,158 @@
+#!/bin/sh
+# nava-install - install Nava OS on a disk, erasing everything on it
+set -u
+export PATH=/usr/sbin:/usr/bin
+SHARE=/usr/share/nava
+. $SHARE/mbr.sh
+
+MEDIUM=/run/nava/medium
+TARGET=/run/nava/target
+MIN_SECTORS=1048576   # 512 MiB
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'nava-install: %s\n' "$*" >&2; exit 1; }
+
+cleanup() {
+	umount "$TARGET/dev" 2>/dev/null
+	umount "$TARGET/boot/efi" 2>/dev/null
+	umount "$TARGET" 2>/dev/null
+	umount "$MEDIUM" 2>/dev/null
+}
+
+list_disks() {
+	for d in /sys/block/*; do
+		n=${d##*/}
+		case $n in sr*|fd*|loop*|ram*|zram*|dm-*|md*) continue ;; esac
+		[ -e "$d/device" ] || continue
+		model=$(cat "$d/device/model" 2>/dev/null)
+		say "  $n  $(($(cat "$d/size") / 2048)) MiB  $model"
+	done
+}
+
+[ "$(id -u)" -eq 0 ] || die "must be run as root"
+case ${1:-} in
+	-h|--help) say "usage: nava-install [disk]"; exit 0 ;;
+esac
+
+mkdir -p $MEDIUM $TARGET
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# Without the medium there is nothing to install, so look for it first.
+dev=$(findfs LABEL=NAVA_OS 2>/dev/null) || die "cannot find the Nava OS medium"
+mount -t iso9660 -o ro "$dev" $MEDIUM || die "cannot mount $dev"
+LIST=$MEDIUM/packages/base.list
+[ -s $LIST ] || die "$dev has no package list"
+while read -r p; do
+	[ -f "$MEDIUM/packages/$p" ] || die "missing on the medium: $p"
+done < $LIST
+
+DISK=${1:-}
+if [ -z "$DISK" ]; then
+	say "Disks:"
+	list_disks
+	printf 'Install on which disk? '
+	read -r DISK || exit 1
+fi
+DISK=${DISK#/dev/}
+case $DISK in ''|*/*|.*) die "not a disk: $DISK" ;; esac
+[ -e "/sys/block/$DISK/device" ] && [ -b "/dev/$DISK" ] || die "not a disk: $DISK"
+case $DISK in sr*|fd*) die "not a disk: $DISK" ;; esac
+[ "$(cat "/sys/block/$DISK/ro")" = 0 ] || die "$DISK is read-only"
+[ "$(cat "/sys/block/$DISK/queue/logical_block_size")" = 512 ] ||
+	die "$DISK does not use 512-byte sectors, which is not supported"
+if grep -qE "^/dev/$DISK(p?[0-9]+)? " /proc/mounts; then
+	die "$DISK is in use"
+fi
+SECTORS=$(cat "/sys/block/$DISK/size")
+[ "$SECTORS" -ge $MIN_SECTORS ] || die "$DISK is smaller than 512 MiB"
+
+say
+say "ALL DATA ON $DISK ($((SECTORS / 2048)) MiB) WILL BE ERASED."
+printf 'Type the disk name again to continue: '
+read -r answer || exit 1
+[ "$answer" = "$DISK" ] || die "cancelled, nothing was changed"
+
+case $DISK in *[0-9]) P=/dev/${DISK}p ;; *) P=/dev/$DISK ;; esac
+plan_partitions "$SECTORS"
+[ "$SECTORS" -le $MBR_LIMIT ] || say "Only the first 2 TiB of $DISK will be used."
+
+say "Partitioning ..."
+ID=0
+while [ "$ID" -eq 0 ]; do
+	ID=$((0x$(head -c 4 /dev/urandom | hexdump -v -e '1/1 "%02x"')))
+done
+make_boot_area /run/nava/head "$ID" $SHARE/boot.img $SHARE/core.img || die "cannot prepare the boot area"
+# The last MiB may hold a backup partition table from earlier use.
+dd if=/dev/zero of="/dev/$DISK" bs=1048576 seek=$((SECTORS / 2048 - 1)) count=1 conv=notrunc 2>/dev/null
+dd if=/run/nava/head of="/dev/$DISK" bs=1048576 conv=notrunc 2>/dev/null || die "cannot write to $DISK"
+sync
+blockdev --rereadpt "/dev/$DISK" || die "the kernel cannot read the new partition table"
+i=0
+while [ ! -b "${P}1" ] || [ ! -b "${P}2" ]; do
+	i=$((i + 1))
+	[ $i -le 10 ] || die "the new partitions did not appear"
+	sleep 1
+done
+
+say "Creating file systems ..."
+mkfs.vfat -n NAVA_EFI "${P}1" >/dev/null || die "cannot format ${P}1"
+# GRUB cannot read file systems with these two features on every version.
+mkfs.ext4 -q -F -L nava-root -O ^metadata_csum_seed,^orphan_file "${P}2" || die "cannot format ${P}2"
+mount -t ext4 "${P}2" $TARGET || die "cannot mount ${P}2"
+
+say "Installing packages ..."
+while read -r p; do
+	pkgadd -r $TARGET "$MEDIUM/packages/$p" || die "cannot install $p"
+done < $LIST
+
+say "Setting up the boot loader ..."
+mkdir -p $TARGET/boot/efi $TARGET/boot/grub
+mount -t vfat "${P}1" $TARGET/boot/efi || die "cannot mount ${P}1"
+mkdir -p $TARGET/boot/efi/EFI/BOOT
+cp $SHARE/bootx64.efi $TARGET/boot/efi/EFI/BOOT/BOOTX64.EFI || die "cannot install the boot loader"
+PARTUUID=$(printf '%08x-02' "$ID")
+cat > $TARGET/boot/grub/grub.cfg <<EOT || die "cannot write the boot menu"
+set timeout=3
+set default=0
+menuentry "Nava OS" {
+	linux /boot/vmlinuz root=PARTUUID=$PARTUUID rootfstype=ext4 rootwait ro console=ttyS0,115200 console=tty0
+}
+menuentry "Nava OS (rescue shell)" {
+	linux /boot/vmlinuz root=PARTUUID=$PARTUUID rootfstype=ext4 rootwait rw init=/bin/sh console=tty0
+}
+EOT
+
+fs_uuid() { blkid "$1" | sed -n 's/.* UUID="\([^"]*\)".*/\1/p'; }
+ROOT_UUID=$(fs_uuid "${P}2")
+ESP_UUID=$(fs_uuid "${P}1")
+[ -n "$ROOT_UUID" ] && [ -n "$ESP_UUID" ] || die "cannot read the file system IDs"
+cat > $TARGET/etc/fstab <<EOT || die "cannot write /etc/fstab"
+# device  mount point  type  options  dump  pass
+UUID=$ROOT_UUID  /  ext4  defaults  0  1
+UUID=$ESP_UUID  /boot/efi  vfat  noauto,umask=077  0  0
+EOT
+cat > $TARGET/etc/motd <<'EOT'
+
+Welcome to Nava OS.
+
+  pkginfo -i     list installed packages
+  poweroff       shut down
+
+EOT
+
+say "Set the password for root on the new system."
+mount -o bind /dev $TARGET/dev || die "cannot prepare the password prompt"
+tries=0
+until chroot $TARGET /usr/bin/passwd -a sha512 root; do
+	tries=$((tries + 1))
+	if [ $tries -ge 3 ]; then
+		say "WARNING: root has no password. Run passwd after the first login."
+		break
+	fi
+done
+
+sync
+umount $TARGET/dev && umount $TARGET/boot/efi && umount $TARGET || die "cannot unmount the new system"
+say
+say "Nava OS is installed on $DISK. Remove the medium and restart."
