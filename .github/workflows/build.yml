@@ -5,12 +5,18 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  MULTILIB: 1
 jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash nava test
   iso:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
-      MULTILIB: 1
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
@@ -19,7 +25,6 @@ jobs:
           sudo apt-get install -y build-essential gcc-multilib bc bison flex curl xz-utils bzip2 cpio \
             libelf-dev libssl-dev libcrypt-dev grub-common grub-pc-bin grub-efi-amd64-bin \
             xorriso mtools qemu-system-x86
-      - run: bash nava test
       - run: bash nava image
       - run: bash nava test-boot
       - uses: actions/upload-artifact@v4

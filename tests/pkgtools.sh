@@ -8,6 +8,8 @@ export MSYS=winsymlinks:sys CYGWIN=winsymlinks:sys
 T=$(mktemp -d "${TMPDIR:-/tmp}/navatest.XXXXXX") || exit 1
 trap 'rm -rf "${T:?}"' EXIT
 export SOURCE_DIR=$T/sources PACKAGE_DIR=$T/packages WORK_DIR=$T/work
+# Tests choose the variant themselves, whatever the caller has set.
+export MULTILIB=0
 R=$T/root
 mkdir "$R"
 FAILED=0 COUNT=0
@@ -53,7 +55,7 @@ ok "demo builds" mk "$T/ports/demo"
 ok "unchanged port is skipped" sh -c "bash '$REPO/pkgtools/pkgmk' '$T/ports/demo' | grep -q 'up to date'"
 sum1=$(sha256sum < "$P/demo-1-x86_64-1.txz")
 ok "forced rebuild" mk -f "$T/ports/demo"
-ok "rebuild is byte-identical" test "$sum1" = "$(sha256sum < "$P/demo-1-x86_64-1.txz")"
+ok "rebuild is byte-identical" test -s "$P/demo-1-x86_64-1.txz" -a "$sum1" = "$(sha256sum < "$P/demo-1-x86_64-1.txz")"
 ok "multilib variant builds" env MULTILIB=1 bash "$REPO/pkgtools/pkgmk" "$T/ports/demo"
 ok "each variant has its own footprint" test -f "$T/ports/demo/.footprint.x86_64_multilib" -a -f "$T/ports/demo/.footprint.x86_64"
 ok "only the multilib footprint has lib32" sh -c "grep -q lib32/libdemo '$T/ports/demo/.footprint.x86_64_multilib' && ! grep -q lib32 '$T/ports/demo/.footprint.x86_64'"
